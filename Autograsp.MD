@@ -43,3 +43,19 @@ Thanks for sharing, this is relevant for us. A quick take on how it connects to 
 We'll highlight this and discuss it with the FOTIS team to confirm scope and how it applies to containerized runtimes.
 
 Best regards,
+
+
+------------------
+
+Hi all,
+
+Quick summary before we come back with a proposal:
+
+Clear: SSO access works. The initial scan ran on Ahtisam's temporary agent, and our team will install and maintain our own agent for ongoing scans. Today's abort came from the shared queue, not from P2 Planning.
+
+Open: whether one agent can reach all five systems (Converto, P2, P2 Planning, CMD, VeriPlant) across network zones, whether a Kubernetes agent is acceptable or a Linux/Docker VM is preferred, long-term ownership (patching, monitoring), and scan rules and credential handling for the test environments.
+
+Next: Dharti and I review the guides, check network reachability and share a short hosting proposal by [day]. We'll align with Jason and Hampus first, then install the agent and send Ahtisam the details.
+
+Br,
+Alaa
