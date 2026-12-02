@@ -59,3 +59,112 @@ Next: Dharti and I review the guides, check network reachability and share a sho
 
 Br,
 Alaa
+
+---------------------
+
+## Diagnosis: 198.19.13.65 most likely comes from a second Grafana
+
+**The IP can't come from routing.** In `dial tcp 198.19.13.65:9090`, the address is the one Grafana picked before the packet reached Antrea or kube-proxy DNAT. So it came from that process's own name lookup (`/etc/hosts`, the resolv.conf search path or a CoreDNS answer), or a different Grafana process sent the alert. Routing and Service recreation can only explain why the IP fails. They can't explain how Grafana got it.
+
+**Most likely: a second Grafana is evaluating the rules.** Your prod Grafana UI shows the rules as green, because the UI shows the state of the Grafana instance serving it. Meanwhile all 8 rules switched to Error in the same evaluation, and no current object holds that IP. A second Grafana fits all of this. It could be a Grafana container left running after the containerd failures and worker replacement, an orphaned worker VM, or a Grafana in another cluster with the same `root_url` and Teams Workflow URL.
+
+**Second most likely: a CoreDNS replica with a stale cache.** If one replica stopped receiving Service updates after the incident, it could keep answering with an old IP.
+
+**Least likely: DNS caching in Grafana.** Go's resolver doesn't cache. Reused keep-alive connections would fail with read or EOF errors, not `dial tcp`.
+
+Run the checks in this order:
+
+### 1. Did prod Grafana send the 21:54 alert at all?
+```bash
+NS=<obs-ns>; BAD=198.19.13.65; G=http://converto.gm.rs.tetrapak.com:3000/grafana
+curl -s -H "Authorization: Bearer $SA_TOKEN" \
+  "$G/api/alertmanager/grafana/api/v2/alerts?filter=alertname%3DDatasourceError" \
+  | jq '.[] | {rule:.labels.rulename, startsAt, updatedAt, err:.annotations.Error}'
+kubectl -n $NS logs -l app.kubernetes.io/name=grafana -c grafana --since=3h --prefix \
+  | grep 'logger=ngalert' | grep -Ei "$BAD|notif|error"
+kubectl -n $NS exec deploy/grafana -c grafana -- grep -A6 '^\[unified_alerting\]' /etc/grafana/grafana.ini  # ha_peers?
+```
+- **Empty Alertmanager list and no errors in the logs** while Teams shows FIRING:8 → prod Grafana did not send it.
+- **More than one replica and no `ha_peers`** → each replica sends its own notifications.
+
+### 2. Is any prod-rsgm node sending traffic to that IP?
+VKS enforces Pod Security Admission, so run this from a namespace labelled `pod-security.kubernetes.io/enforce=privileged`.
+```bash
+IMG=<harbor>/nicolaka/netshoot:v0.13
+for n in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}'); do
+  kubectl debug node/$n -q -i --profile=sysadmin --image=$IMG -- \
+    timeout 600 tcpdump -nni any -c 5 "dst host $BAD and tcp port 9090" > cap-$n.txt 2>&1 &
+done; wait; grep -H ' IP ' cap-*.txt
+# for any source IP found:
+kubectl get pods -A -o wide --field-selector status.podIP=<src>
+# on that node, look for a Grafana process the API doesn't know about:
+crictl ps -a | grep -i grafana; ps -eo pid,lstart,cmd | grep '[g]rafana'
+```
+Afterwards, delete the leftover `node-debugger-*` pods.
+- **The source is the current Grafana pod** → the lookup inside that pod is the problem. Go to step 3.
+- **The source IP matches no pod in the API** → a Grafana container containerd lost track of is still running on that node.
+- **No packets on any node for 10 minutes while Teams keeps firing** → the sender is outside this cluster. Go to step 4.
+
+### 3. Name lookup inside the real Grafana pod
+```bash
+POD=$(kubectl -n $NS get pod -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
+kubectl -n $NS exec $POD -c grafana -- sh -c 'cat /etc/resolv.conf /etc/hosts; env | grep -i _proxy'
+CDNS=$(kubectl -n kube-system get pod -l k8s-app=kube-dns -o jsonpath='{.items[*].status.podIP}')
+kubectl -n $NS debug -q -it $POD --image=$IMG --target=grafana --env="CDNS=$CDNS" --env="NS=$NS" -- bash
+# inside the debug container:
+for ip in $CDNS; do echo "== $ip"; for i in $(seq 100); do
+  dig +short @$ip prometheus-service.$NS.svc.cluster.local; done | sort | uniq -c; done
+for d in $(awk '/^search/{$1="";print}' /etc/resolv.conf); do
+  printf '%-40s %s\n' "$d" "$(dig +short prometheus-service.$d)"; done
+```
+Then check CoreDNS itself:
+```bash
+kubectl -n kube-system logs -l k8s-app=kube-dns --since=72h --prefix | grep -Ei 'reflector|watch|failed to list'
+kubectl -n kube-system get ds | grep -i node-local
+```
+
+### 4. A Grafana outside the cluster, or an orphaned VM
+```bash
+for c in $(kubectl config get-contexts -o name); do echo "== $c"
+  kubectl --context $c get svc -A -o wide 2>/dev/null | grep -F "$BAD"
+  kubectl --context $c get pods -A -o wide 2>/dev/null | grep -i grafana; done
+git -C <gitops-repo> grep -nE 'converto\.gm\.rs\.tetrapak\.com:3000|logic\.azure\.com|powerplatform\.com'
+kubectl --context <supervisor> -n <vsphere-ns> get machines -o custom-columns=M:.metadata.name,NODE:.status.nodeRef.name
+govc find / -type m -name 'prod-rsgm-*'   # any powered-on VM not backing a Machine = orphan
+```
+**The test that settles it:** create a second Teams Workflow and point prod Grafana's contact point at it. Anything that still arrives on the old Workflow comes from another sender.
+
+### 5. Was 198.19.13.65 ever a Service IP? (checked, not assumed)
+Query kube-state-metrics:
+```promql
+max by (namespace, service, uid) (last_over_time(kube_service_info{cluster_ip="198.19.13.65"}[30d]))
+max by (cluster_ip, uid) (last_over_time(kube_service_info{service="prometheus-service"}[30d]))
+```
+If the Prometheus data volume was recreated on 1 Dec, this only covers the time since then. In that case, check a Velero backup from before 1 Dec:
+```bash
+velero backup download <pre-1-dec> -o pre.tgz && mkdir pre && tar -xzf pre.tgz -C pre
+grep -rl '198.19.13.65' pre/resources/services/
+```
+In Loki, see which IPs Grafana has been dialling over time, and which pod logged each one:
+```logql
+sum by (pod, ip) (count_over_time({container="grafana"} |= "dial tcp" | regexp `dial tcp (?P<ip>[0-9.]+):9090` [1h]))
+```
+If the `pod` label isn't the current Grafana pod, you've found the leftover container: the log collector is still reading its log file.
+
+### How to read the results
+
+| Finding | Conclusion |
+|---|---|
+| Prod Grafana logs clean, Teams still fires | Another Grafana is sending the alerts |
+| Captured source IP not in the API | Leftover Grafana container on that node |
+| No packets on any node | Orphaned VM, or another cluster sharing 198.18.0.0/15 |
+| One CoreDNS replica answers `$BAD` | That replica has stale data: delete the pod |
+| A search-domain lookup returns `$BAD` | The name is leaking through a search domain |
+| kube-state-metrics or Velero shows `$BAD` = old `prometheus-service` | Stale state from before the recreate, now confirmed |
+
+**Why the errors switch between timeout and "no route to host":** no Service rules exist for that IP, so the packet goes out through `antrea-gw0` and the node's default route. 198.18.0.0/15 is a benchmarking range that isn't routed upstream. A router either drops the packet (timeout) or sends back an ICMP unreachable ("no route to host"). That pattern points to an IP with nothing behind it, not to an unstable Prometheus.
+
+### About the `KeepLast` change
+- **It also works as a test.** A leftover or off-cluster Grafana keeps its old rule files and won't pick up the change. If DatasourceError alerts keep arriving after the rollout, the sender isn't your current Grafana.
+- **It can hide a real outage.** If Prometheus really goes down, `KeepLast` freezes every rule in its last state without telling anyone. Keep one separate "Prometheus unreachable from Grafana" check that runs from outside the stack.
+- **Check your version.** `KeepLast` is newer than `Alerting`/`Error`/`OK`. Make sure your Grafana version accepts it, or the provisioning file will be rejected.
