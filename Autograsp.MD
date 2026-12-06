@@ -168,3 +168,37 @@ If the `pod` label isn't the current Grafana pod, you've found the leftover cont
 - **It also works as a test.** A leftover or off-cluster Grafana keeps its old rule files and won't pick up the change. If DatasourceError alerts keep arriving after the rollout, the sender isn't your current Grafana.
 - **It can hide a real outage.** If Prometheus really goes down, `KeepLast` freezes every rule in its last state without telling anyone. Keep one separate "Prometheus unreachable from Grafana" check that runs from outside the stack.
 - **Check your version.** `KeepLast` is newer than `Alerting`/`Error`/`OK`. Make sure your Grafana version accepts it, or the provisioning file will be rejected.
+
+
+--------------------------------------
+
+Now the implementation plan rows.
+
+I've rebuilt the technical requirements as v3, mapped them to the v5 risks and your updated roadmap, and added a draft implementation plan in the same sheet: [CI/CD for OT – Technical Requirements v3 & Implementation Plan](https://claude.ai/artifact/3XTgfBT5CzJg89cz16Yi9r). The v2 requirements sheet is left as it was.
+
+**What's in it**
+- **Technical Requirements:** 31 requirements (TR 001–031), each with a pass/fail check, roadmap phase, risks, owner and area. Phase 1 has 10, phase 2 has 7, phase 3 has 7, phase 4 has 5, and 2 cover the reusable pattern and pilot validation across all phases.
+- **Implementation Plan:** 23 work packages and 4 phase gates over about 28 weeks. Each has what to do, which requirements it delivers, owner, dependencies, a "done when" check and a status dropdown.
+- **Risk Traceability:** all 40 risks with score, roadmap phase, requirements and plan steps. Every risk is covered by at least one requirement, and every requirement is in at least one plan step.
+- **v2 to v3 Mapping:** where each old requirement went, plus the 5 new ones (TR 001, 004, 005, 011, 028).
+
+**How it fits what we've already built**
+- The requirements are written against the current setup: the shared Jenkins library, the signed release tag (`ot-release-YYYY.MM.N` on master), and the two Harbor accounts (pull-only for shared-services, push for the service project).
+- Signing has two stages in TR 006. For now, the cosign key and password sit in Jenkins credentials, used only on the sign agent. The target is a key that can't be exported (KMS, HSM or Vault Transit); moving to it is step 2.4.
+- The two risks your roadmap spreads over phases 2–4 (R-037 telemetry tampering and R-042 evidence deletion) are split the same way: TR 016 in phase 2, TR 024 in phase 3, TR 029 in phase 4.
+- Step 1.2 (roll out the release pipeline) is set to "In progress" because the library draft exists. Everything else is "Not started".
+
+**Things I assumed that you should check**
+- **Week numbers** are my estimate, counted from kick-off. They aren't based on anyone's capacity.
+- **Pilot scope** in step 0.2 is machine-asset-api-service, one Kubernetes site and one Podman host.
+- **Owners** are role names taken from the risk register, not named people.
+
+Step 0.3 lists four decisions that need closing before Phase 1 can finish:
+- the signing key target;
+- the OT identity provider for the Site Approval Service;
+- for Podman, a custom deploy agent or Flight Control;
+- for Kubernetes admission control, Kyverno or OPA.
+
+Want me to put this on a Whiteboard?
+
+----------------------------------
