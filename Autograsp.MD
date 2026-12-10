@@ -202,3 +202,32 @@ Step 0.3 lists four decisions that need closing before Phase 1 can finish:
 Want me to put this on a Whiteboard?
 
 ----------------------------------
+
+Here's a short version you can post as a comment for DIP and use as the agenda for the joint session:
+
+---
+
+**Where we agree**
+- OT starts every connection; nothing pushes in from IT.
+- Every change has a pull request, a reviewer and a change ID.
+- Only digest-pinned images are deployed, and the host verifies their signatures.
+
+**Proposed split**
+- **CI/CD for OT pattern:** releasing the Siemens Edge app. That covers build, scan, sign, Trusted Registries, site approval, and the host pulling and verifying.
+- **DIP:** preparing the VM host (OS, container runtime, image trust policy, SELinux, firewall, deploy agent, keys), using their own tools.
+
+**To align on**
+1. One path for releases: signed OCI artifacts through Trusted Registries, with no separate Git sync or second Harbor.
+2. One OT approver per site approves each release; a signed Git merge alone isn't enough.
+3. Pull only: no reverse SSH tunnel.
+4. Signing keys on hardware, not as files on laptops.
+5. Secrets fetched per host from Delinea, never stored in the repo.
+6. Audit events sent off-host to the SIEM.
+
+**Questions for DIP**
+1. Podman or Docker on the VM?
+2. Is the app delivered as standard container images plus a compose file, or as a Siemens Edge package? Is Siemens Industrial Edge Management used to deploy it?
+3. Build with our Jenkins library or with Azure DevOps? Either works if the output is a signed image with attestations.
+4. Can your VM site be the pilot host for the Podman runtime in Phase 1?
+
+---
