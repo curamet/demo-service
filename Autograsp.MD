@@ -265,3 +265,50 @@ Happy to set up a short session to go through these together. Just let me know w
 
 Thanks again!
 Alaa
+---------------
+
+**Converto's move to Delinea in brief**
+
+- **Today:** each site's secrets sit in values.yaml files stored in PasswordState. An engineer downloads them and applies them by hand with Helm into secrets-ns, and SecretExport/SecretImport copy them into the app namespaces. Values pass through laptops as plaintext, rotation is manual, and several values are probably the same at every site.
+- **Target:** Delinea holds one secret per credential, in a folder per site and environment. Git holds only references, through the new version of k8s-secrets-helm-chart. ESO on each VKS cluster pulls the values into the app namespaces, and Reloader restarts pods when a value changes. Delinea rotates the database and broker passwords. secretgen, secrets-ns and PasswordState are retired.
+- **Migration:** one site at a time, non-production first. ESO first writes copies alongside the current secrets so you can compare them, then you switch over. Keep PasswordState read-only until every site has run on ESO for a while.
+
+**Delinea API access**
+
+The main risk is the integration credential your team was given. It must not become one shared login used by ESO, Jenkins and deploy-tool. Then one leak exposes everything, you can't tell from the audit log who did what, and you can't revoke one consumer without breaking the others. Treat that credential as a setup or admin credential: use it to create one identity per consumer, then rotate it. Never put it in a cluster, a pipeline or on a laptop.
+
+| Consumer | Identity | Rights in Delinea | Where the credential lives | Rotation |
+| --- | --- | --- | --- | --- |
+| ESO (each VKS cluster) | One API-only account per site and environment | Read only, on that site and environment's folder | Kubernetes Secret in `external-secrets`, readable only by ESO's service account; locked to the cluster's outgoing IP addresses | Pipeline, on policy and at once if exposed |
+| Jenkins | Its own API-only account, only if a job truly needs Delinea | Read only, on a separate CI folder (registry push, Git tokens) and never the site folders | Jenkins credentials, limited to the jobs that use it; fetched at run time, masked, never written to the workspace | Pipeline, on policy |
+| deploy-tool (engineer machines) | Each engineer's own Delinea login (SSO and MFA), never a service account | Each person's own permissions | Nothing stored: a short-lived session at most | Not needed: it ends with the session |
+
+The rules behind the table:
+- **Reading and writing are separate.** Runtime consumers only read. Writes go through people's own logins or a dedicated admin pipeline.
+- **deploy-tool should stop handling secret values.** Once ESO is in place, the tool only deploys references, so no laptop holds a site's values any more. This also removes the plaintext-copy rows from the inventory.
+- **Jenkins probably doesn't need site secrets at all,** because ESO delivers them inside the cluster. Check every Jenkins job that reads them today and remove the access.
+- **Restrict every account by source address.** If Tetra Pak runs the Delinea Platform, note that its login policies don't cover service accounts that authenticate by client credentials. To limit service users by IP address, use the tenant-wide WAF allowlist. For Secret Server API calls, you can also set IP restrictions on the service user's Secret Server account.
+- **Audit per account.** Send Delinea's audit log to the SIEM. Alert on refused access, logins from unexpected addresses and failed logins. One account per consumer is what makes these alerts point at someone.
+
+Two questions to answer before setting this up:
+- Which Delinea product does Tetra Pak run (Secret Server on-premises, Secret Server Cloud, or the Delinea Platform)? That decides the account type and how address restrictions are set.
+- Did the team get an admin-level or a read-only credential? If admin, it needs to come out of daily use first.
+
+-------------
+
+I'll add the Delinea API access credentials to the existing inventory workbook rather than start a third file. They are the team's integration credential plus the per-consumer accounts from the target design, marked Planned.
+
+I've added the Delinea API access credentials to the existing inventory workbook instead of starting a third file: [P2 Security Inventory and Tracker](https://claude.ai/artifact/BJqJ7Bb1fT2CcGFFRxzrYZ). The Inventory tab now has 43 credentials, six of them new Delinea rows (X-01 to X-06), and I checked that the formulas calculate.
+
+| ID | Credential | Status | Priority |
+| --- | --- | --- | --- |
+| X-01 | Team integration credential (the one your team was given) | Found | High |
+| X-02 | ESO reader account, one per site and environment | Planned | Medium |
+| X-03 | Jenkins API account, only if a job still needs Delinea | Planned | Medium |
+| X-04 | Engineers' own logins for deploy-tool, nothing stored | Planned | Low |
+| X-05 | Admin pipeline account, the only machine account that can write | Planned | Medium |
+| X-06 | Privileged accounts Delinea uses to rotate the database and broker passwords | Planned | Low |
+
+- **X-01 is the only Delinea row that is high priority.** It is shared by the team, and we don't yet know where it's kept or whether it has admin rights. Its notes say to use it only to set up X-02 to X-05 and then rotate it.
+- **Two new values were needed.** Status now has "Planned" for accounts the Delinea design adds but that don't exist yet. Protection has "Not stored", which counts as low priority, for the engineers' own logins.
+- **The other tabs reflect the new rows.** The Summary tab counts Planned rows separately, and its notes explain both new values.
